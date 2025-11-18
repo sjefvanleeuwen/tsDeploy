@@ -27,6 +27,12 @@ export class WSLProvider {
   private baseDistribution: string;
   private logger: Logger;
   private baseExportPath: string;
+  
+  /**
+   * WSL2 instances share the same virtual network adapter and IP address.
+   * This means services on different instances must use unique ports.
+   */
+  readonly sharedIPAddress: boolean = true;
 
   constructor(config: WSLProviderConfig = {}) {
     this.clusterDir = config.clusterDir || 'C:\\WSL\\tsdeploy';
@@ -322,7 +328,7 @@ echo 'Configuration complete'
 
   async getIP(): Promise<string> {
     const { stdout } = await this.execute(
-      "ip addr show eth0 | grep 'inet ' | awk '{print $2}' | cut -d/ -f1"
+      "ip addr show eth0 | grep -oP 'inet \\K[0-9.]+'"
     );
     return stdout.trim();
   }

@@ -1,878 +1,678 @@
-# tsDeploy - TypeScript Deployment Pipeline
+# tsDeploy - TypeScript Deployment System
 
-A flexible, infrastructure-as-code deployment pipeline built with TypeScript for deploying applications to virtual machines with pluggable operating system support.
+High-level infrastructure-as-code deployment system for deploying TypeScript/JavaScript applications to WSL2 Ubuntu instances with cloud-provider-style abstractions.
 
 ## Overview
 
-tsDeploy is a deployment automation system that enables:
-- **Infrastructure as Code (IaC)**: Define your infrastructure in TypeScript
-- **Ubuntu Linux Support**: Focused implementation for Ubuntu 20.04/22.04 LTS
-- **Virtual Network Configuration**: Setup and manage VM networks, interfaces, bridges
-- **Secure Remote Execution**: Managed root/sudo access via SSH
-- **Pipeline-Based Deployment**: Define stages, tasks, and dependencies
-- **VirtualBox Testing**: Start with VirtualBox VMs for local testing before production deployment
+tsDeploy provides high-level deployment abstractions without containers:
+- **WebService Abstraction**: Deploy APIs with simple declarative configuration
+- **Service Discovery**: No hardcoded ports - services discover each other by name
+- **Ingress Gateway**: Route external traffic to services via simple path-based routing
+- **WSL2 Provider**: Automatic provisioning of Ubuntu instances on Windows
+- **Multi-Runtime Support**: Bun, Node.js, and Deno runtime support
+- **Multi-Service Deployments**: Run multiple services on shared infrastructure
+- **Infrastructure as Code**: Define everything in TypeScript
+- **Zero Scripts**: Pure imperative TypeScript API, no shell scripts or YAML
 
 ## Architecture
 
+```mermaid
+graph TB
+    subgraph "High-Level Service Abstractions"
+        WS[WebService]
+        WS --> |Auto-installs runtime| RT[Bun/Node/Deno]
+        WS --> |Deploys to /app| CODE[Application Code]
+        WS --> |Creates systemd| SVC[Service Management]
+        WS --> |Verifies| HC[Health Checks]
+        WS --> |Manages| REP[Multiple Replicas]
+    end
+    
+    subgraph "Pluggable Provider Layer"
+        PROV[Provider Interface]
+        WSL[WSLProvider<br/>Windows WSL2]
+        VM[VirtualBoxProvider<br/>Future]
+        CLOUD[CloudProvider<br/>Future]
+        
+        PROV --> WSL
+        PROV -.-> VM
+        PROV -.-> CLOUD
+    end
+    
+    subgraph "WSL2 Provider Implementation"
+        WSL --> DL[Auto-download Ubuntu rootfs<br/>with progress bar]
+        WSL --> IMP[wsl --import<br/>Create instances]
+        WSL --> SSH[Configure SSH<br/>& networking]
+        WSL --> LC[Lifecycle management]
+    end
+    
+    subgraph "Ubuntu Instances"
+        INST1[Ubuntu 24.04 Instance]
+        INST2[Ubuntu 24.04 Instance]
+        INST3[Ubuntu 24.04 Instance]
+        
+        INST1 --> SVCS1[Multiple Services<br/>systemd units]
+        INST2 --> SVCS2[Multiple Services<br/>systemd units]
+        INST3 --> SVCS3[Multiple Services<br/>systemd units]
+    end
+    
+    WS --> PROV
+    WSL --> INST1
+    WSL --> INST2
+    WSL --> INST3
 ```
-┌─────────────────────────────────────────────────────┐
-│                   tsDeploy Core                      │
-│                                                       │
-│  ├─ Pipeline Engine                                  │
-│  ├─ Stage Manager                                    │
-│  ├─ Task Executor                                    │
-│  └─ Configuration Parser                             │
-└─────────────────────────────────────────────────────┘
-                          │
-        ┌─────────────────┼─────────────────┬──────────────────┐
-        │                 │                 │                  │
-        ▼                 ▼                 ▼                  ▼
-┌──────────────┐  ┌──────────────┐  ┌──────────────┐  ┌─────────────┐
-│ VM Manager   │  │Ubuntu Adapter│  │  SSH/Remote  │  │  Networking │
-│              │  │              │  │   Execution  │  │             │
-│ • VirtualBox │  │ • APT/DPKG   │  │              │  │ • Bridges   │
-│ • Bare Metal │  │ • Systemd    │  │ • Key Mgmt   │  │ • NAT       │
-│ • KVM/QEMU   │  │ • UFW        │  │ • Sudo Wrap  │  │ • Host-Only │
-│ • Hyper-V    │  │ • Netplan    │  │ • Command    │  │ • Routing   │
-└──────────────┘  └──────────────┘  └──────────────┘  └─────────────┘
-```
+
+**Current Implementation**: WSL2 Provider for Windows  
+**Pluggable Design**: Architecture supports future providers (VirtualBox, KVM, Docker, Cloud VMs)
 
 ## Key Features
 
-### 1. Ubuntu Linux Support
-- **Package Management**: APT/DPKG integration for software installation
-- **Service Management**: Systemd service control (start, stop, restart, enable)
-- **Firewall Configuration**: UFW (Uncomplicated Firewall) management
-- **Network Configuration**: Netplan integration for network setup
-- **Versions Supported**: Ubuntu 20.04 LTS, 22.04 LTS, 24.04 LTS
-
-### 2. VM Network Configuration
-- **Network Creation**: Create and manage VM networks (VirtualBox networks, bridges)
-- **Network Modes**: NAT, Bridged, Host-Only, Internal networks
-- **IP Management**: Static IP assignment and DHCP configuration
-- **Port Forwarding**: Configure port forwarding rules for NAT networks
-- **Network Interfaces**: Configure multiple NICs per VM
-- **Host Networking**: Setup network bridges on the host machine for VM connectivity
-
-### 3. Secure Root Access
-- **Privilege Escalation**: Automatic sudo wrapping for commands requiring elevated privileges
-- **SSH Key Management**: Secure key-based authentication
-- **Command Sanitization**: Input validation to prevent injection attacks
-- **Audit Logging**: Track all privileged operations
-
-### 4. Pipeline Definition
-Define deployments as code:
+### 1. WebService Abstraction
+Deploy APIs with a simple, high-level abstraction:
 ```typescript
-const pipeline = new DeploymentPipeline({
-  name: 'web-app-deployment',
-  stages: [
-    {
-      name: 'network',
-      tasks: [
-        createHostOnlyNetwork({ name: 'app-network', cidr: '192.168.56.0/24' }),
-        configureDHCP({ start: '192.168.56.100', end: '192.168.56.200' }),
-        setupPortForwarding({ hostPort: 8080, guestPort: 80 })
-      ]
-    },
-    {
-      name: 'provision',
-      tasks: [
-        createVM({ name: 'web-server-1', memory: 2048, cpus: 2 }),
-        attachNetworkAdapter({ network: 'app-network', type: 'hostonly' }),
-        startVM()
-      ]
-    },
-    {
-      name: 'connect',
-      tasks: [
-        waitForSSH({ timeout: 120 }),
-        setupFirewall()
-      ]
-    },
-    {
-      name: 'configure',
-      tasks: [
-        installDependencies(),
-        configureServices(),
-        setupMonitoring()
-      ]
-    },
-    {
-      name: 'deploy',
-      tasks: [
-        deployApplication(),
-        runMigrations(),
-        healthCheck()
-      ]
-    }
-  ]
+const webService = new WebService({
+  name: 'my-api',
+  runtime: 'bun',
+  // No port specified - automatically assigned!
+  sourceDir: './my-api',
+  replicas: 2,
+  serviceDiscovery: discovery,
+  healthCheckPath: '/health',
 });
+
+await webService.deploy(wslProvider);
 ```
 
-## Build Steps
+WebService automatically handles:
+- **Port Assignment**: Ports auto-assigned (3000, 3001, 3002...) - no manual configuration
+- **Service Registration**: Registers with service discovery for name-based routing
+- **Runtime Installation**: Installs Bun, Node.js, or Deno with dependencies
+- **Code Deployment**: Copies your source code to `/app` on each node
+- **Systemd Services**: Creates and starts systemd service with auto-restart
+- **Health Checks**: Verifies all replicas are healthy and updates discovery
+- **Multiple Runtimes**: Switch between Bun, Node, or Deno via configuration
+
+### 2. Service Discovery & Multi-Service Deployments
+Services discover each other by name - no hardcoded IPs or ports:
+```typescript
+// Initialize service discovery
+const discovery = new InMemoryServiceDiscovery();
+
+// Create cluster nodes
+const node1 = await wslProvider.createInstance({ name: 'node-1', memory: 4096 });
+const node2 = await wslProvider.createInstance({ name: 'node-2', memory: 4096 });
+const nodes = [node1, node2];
+
+// Deploy services - ports auto-assigned, registered in discovery
+await apiService.deploy(nodes);       // Auto: port 3000, registered as 'api-service'
+await authService.deploy(nodes);      // Auto: port 3001, registered as 'auth-service'
+await analyticsService.deploy(nodes); // Auto: port 3002, registered as 'analytics-service'
+
+// Services communicate by name, not IP:port
+// Example: GET http://auth-service/validate
+//          GET http://analytics-service/metrics
+```
+
+Each node runs all services with isolated systemd services and auto-assigned unique ports.
+
+### 3. Ingress Gateway
+Single entry point for external traffic with path-based routing to services:
+```typescript
+const ingress = new IngressGateway(
+  {
+    port: 8080,
+    routes: [
+      { path: '/api', service: 'api-service', stripPrefix: true },
+      { path: '/auth', service: 'auth-service', stripPrefix: true },
+      { path: '/analytics', service: 'analytics-service', stripPrefix: true },
+    ],
+  },
+  discovery
+);
+
+await ingress.start();
+
+// Access services via gateway:
+// http://localhost:8080/api/users       → api-service
+// http://localhost:8080/auth/login      → auth-service
+// http://localhost:8080/analytics/stats → analytics-service
+```
+
+**Features**:
+- Path-based routing to services by name
+- Load balancing across healthy instances
+- No need to know internal IPs or ports
+- Automatic service discovery integration
+- Prefix stripping and path rewriting
+
+### 4. Pluggable Provider System
+Current implementation uses WSL2 Provider, but architecture is designed for multiple providers:
+
+**WSL2 Provider** (Current):
+- **Auto-Download**: Downloads Ubuntu 24.04 rootfs with progress bar (369 MB)
+- **Instance Creation**: Creates WSL2 instances via `wsl --import`
+- **SSH Configuration**: Configures SSH server and networking automatically
+- **Cluster Management**: Create and manage clusters of Ubuntu instances
+- **No Manual Setup**: Everything automated in TypeScript
+
+**Future Providers**:
+- VirtualBox/VMware for cross-platform VMs
+- Docker/Podman for containerized deployments
+- Cloud VMs for production deployments
+- KVM/QEMU for Linux hosts
+- Hyper-V for Windows Server
+
+### 5. Pure TypeScript API
+No shell scripts, no YAML - just TypeScript:
+```typescript
+// Initialize service discovery
+const discovery = new InMemoryServiceDiscovery();
+discovery.startHealthChecks();
+
+// Initialize provider
+const wslProvider = new WSLProvider({
+  clusterDir: 'C:\\WSL\\my-cluster',
+});
+
+await wslProvider.initialize();
+
+// Deploy service (port auto-assigned!)
+const webService = new WebService({
+  name: 'hello-api',
+  runtime: 'bun',
+  // No port needed - automatically assigned
+  sourceDir: './hello-api',
+  replicas: 3,
+  serviceDiscovery: discovery,
+});
+
+const result = await webService.deploy(wslProvider);
+await webService.verify();
+
+// Access by name, not IP:port
+const instance = await discovery.getInstance('hello-api');
+```
+
+## Quick Start
 
 ### Prerequisites
-- Node.js 18+ and npm/yarn/pnpm
+- Windows 11 with WSL2 enabled
+- Node.js 18+
 - TypeScript 5.x
-- SSH access to target VMs
-- SSH keys configured for authentication
 
-### 1. Project Setup
+### Installation
 
 ```bash
-# Initialize project
-npm init -y
+# Clone repository
+git clone https://github.com/sjefvanleeuwen/tsDeploy
+cd tsDeploy
 
 # Install dependencies
-npm install typescript ts-node @types/node --save-dev
-npm install ssh2 yaml chalk commander inquirer zod
+npm install
 
-# Install testing dependencies
-npm install jest @types/jest ts-jest --save-dev
-
-# Initialize TypeScript
-npx tsc --init
-```
-
-### 2. Configure TypeScript
-
-Edit `tsconfig.json`:
-```json
-{
-  "compilerOptions": {
-    "target": "ES2022",
-    "module": "commonjs",
-    "lib": ["ES2022"],
-    "outDir": "./dist",
-    "rootDir": "./src",
-    "strict": true,
-    "esModuleInterop": true,
-    "skipLibCheck": true,
-    "forceConsistentCasingInFileNames": true,
-    "resolveJsonModule": true,
-    "declaration": true,
-    "declarationMap": true,
-    "sourceMap": true
-  },
-  "include": ["src/**/*"],
-  "exclude": ["node_modules", "dist", "**/*.test.ts"]
-}
-```
-
-### 3. Project Structure
-
-```
-tsDeploy/
-├── src/
-│   ├── core/
-│   │   ├── Pipeline.ts              # Main pipeline engine
-│   │   ├── Stage.ts                 # Stage management
-│   │   ├── Task.ts                  # Task execution
-│   │   └── Config.ts                # Configuration handling
-│   ├── os/
-│   │   ├── UbuntuAdapter.ts         # Ubuntu implementation
-│   │   ├── AptPackageManager.ts     # APT package management
-│   │   ├── SystemdService.ts        # Systemd service control
-│   │   ├── UFWFirewall.ts           # UFW firewall management
-│   │   └── NetplanConfig.ts         # Netplan network config
-│   ├── network/
-│   │   ├── VNETManager.ts           # Virtual network management
-│   │   ├── SubnetManager.ts         # Subnet creation/management
-│   │   ├── SecurityGroupManager.ts  # Security group rules
-│   │   ├── RouteTableManager.ts     # Route table configuration
-│   │   └── NetworkInterface.ts      # NIC attachment/config
-│   ├── remote/
-│   │   ├── SSHClient.ts             # SSH connection management
-│   │   ├── CommandExecutor.ts      # Remote command execution
-│   │   ├── SudoWrapper.ts          # Privilege escalation
-│   │   └── FileTransfer.ts         # SCP/SFTP operations
-│   ├── vm/
-│   │   ├── VMManager.ts             # VM management interface
-│   │   ├── VirtualBoxManager.ts     # VirtualBox VM control
-│   │   ├── BareMetalManager.ts      # Direct VM connection
-│   │   ├── KVMManager.ts            # KVM/QEMU support
-│   │   └── VMConfig.ts              # VM configuration
-│   ├── tasks/
-│   │   ├── ProvisionTask.ts         # VM provisioning
-│   │   ├── ConfigureTask.ts         # System configuration
-│   │   ├── DeployTask.ts            # Application deployment
-│   │   └── HealthCheckTask.ts      # Post-deployment validation
-│   ├── utils/
-│   │   ├── Logger.ts                # Logging utilities
-│   │   ├── Validator.ts             # Input validation
-│   │   └── Retry.ts                 # Retry logic
-│   ├── cli.ts                       # CLI interface
-│   └── index.ts                     # Main entry point
-├── examples/
-│   ├── simple-deployment.ts         # Basic example
-│   ├── multi-stage-deployment.ts   # Complex pipeline
-│   └── custom-os-adapter.ts        # Custom adapter example
-├── tests/
-│   ├── unit/
-│   └── integration/
-├── docs/
-│   ├── getting-started.md
-│   ├── os-adapters.md
-│   └── security.md
-├── .gitignore
-├── package.json
-├── tsconfig.json
-└── README.md
-```
-
-### 4. Implement Core Components
-
-#### a. Ubuntu Adapter
-Implements Ubuntu-specific operations:
-- **Package Management**: APT commands (apt-get, apt-cache, dpkg)
-- **Service Management**: Systemd control (systemctl commands)
-- **User Management**: useradd, usermod, userdel with proper sudo
-- **File System Operations**: File permissions, ownership, directory creation
-- **Firewall Configuration**: UFW rules (allow, deny, enable, disable)
-- **Network Configuration**: Netplan YAML generation and application
-
-#### b. VM Network Manager
-Manages VM network infrastructure:
-- **Network Creation**: Create VirtualBox networks (NAT, Host-Only, Bridged)
-- **IP Configuration**: Static IP assignment via Netplan on guest VMs
-- **Port Forwarding**: Configure NAT port forwarding rules
-- **Network Bridges**: Setup Linux bridges on host for VM connectivity
-- **DHCP Configuration**: Configure DHCP server for Host-Only networks
-- **Network Isolation**: Create isolated networks for multi-VM setups
-- **VirtualBox API**: Use VBoxManage CLI for network management
-
-#### c. SSH/Remote Execution
-- Establish SSH connections using key-based auth
-- Execute commands with proper error handling
-- Handle sudo/root access transparently
-- Stream output for real-time feedback
-
-#### c. Pipeline Engine
-- Parse deployment configuration
-- Execute stages in order
-- Handle dependencies between tasks
-- Rollback on failure
-- Parallel task execution where possible
-
-### 5. Build Commands
-
-```bash
-# Development build
+# Build
 npm run build
-
-# Watch mode for development
-npm run dev
 
 # Run tests
 npm test
-
-# Run tests with coverage
-npm run test:coverage
-
-# Lint code
-npm run lint
-
-# Type check
-npm run type-check
 ```
 
-### 6. Package Scripts
+### Project Structure
 
-Add to `package.json`:
-```json
-{
-  "scripts": {
-    "build": "tsc",
-    "dev": "ts-node src/cli.ts",
-    "start": "node dist/cli.js",
-    "test": "jest",
-    "test:coverage": "jest --coverage",
-    "test:watch": "jest --watch",
-    "lint": "eslint src --ext .ts",
-    "type-check": "tsc --noEmit",
-    "clean": "rm -rf dist",
-    "prepublishOnly": "npm run clean && npm run build"
-  }
-}
+```
+tsDeploy/
+├── packages/core/
+│   └── src/
+│       ├── providers/
+│       │   └── WSLProvider.ts       # WSL2 instance management
+│       ├── services/
+│       │   └── WebService.ts        # High-level service abstraction
+│       ├── remote/
+│       │   └── SSHClient.ts         # SSH execution
+│       ├── os/
+│       │   └── UbuntuAdapter.ts     # Ubuntu operations
+│       └── utils/
+│           └── Logger.ts            # Logging utilities
+├── examples/
+│   ├── hello-api/                   # Sample Bun API
+│   ├── e2e-api-deployment.ts       # Single API deployment
+│   └── e2e-multi-service.ts        # Multi-service deployment
+└── tests/
+    └── unit/
 ```
 
-## Usage
+## Usage Examples
 
-### Basic Deployment with VirtualBox
+### Example 1: Deploy Single API with Service Discovery
 
 ```typescript
-import { DeploymentPipeline, UbuntuAdapter, VirtualBoxManager } from 'tsdeploy';
+import { 
+  WSLProvider, 
+  WebService, 
+  InMemoryServiceDiscovery,
+  IngressGateway 
+} from '@tsdeploy/core';
+import { join } from 'path';
 
-const vmManager = new VirtualBoxManager();
+async function deployAPI() {
+  // Initialize service discovery
+  const discovery = new InMemoryServiceDiscovery();
+  discovery.startHealthChecks();
 
-const pipeline = new DeploymentPipeline({
-  name: 'my-app-deployment',
-  vmManager,
-  stages: [
-    {
-      name: 'network-setup',
-      tasks: [
-        {
-          name: 'create-hostonly-network',
-          execute: async (ctx) => {
-            const network = await ctx.vm.createHostOnlyNetwork({
-              name: 'vboxnet0',
-              cidr: '192.168.56.1/24',
-              dhcp: {
-                enabled: true,
-                lowerIp: '192.168.56.100',
-                upperIp: '192.168.56.200'
-              }
-            });
-            ctx.store('networkName', network.name);
-          }
-        },
-        {
-          name: 'configure-nat-forwarding',
-          execute: async (ctx) => {
-            // Port forwarding will be added after VM creation
-            ctx.store('portForwardRules', [
-              { name: 'ssh', protocol: 'tcp', hostPort: 2222, guestPort: 22 },
-              { name: 'http', protocol: 'tcp', hostPort: 8080, guestPort: 80 },
-              { name: 'https', protocol: 'tcp', hostPort: 8443, guestPort: 443 }
-            ]);
-          }
-        }
-      ]
+  // Initialize WSL Provider
+  const wslProvider = new WSLProvider({
+    clusterDir: 'C:\\WSL\\my-cluster',
+  });
+  
+  await wslProvider.initialize();
+
+  // Define and deploy WebService (no port needed!)
+  const webService = new WebService({
+    name: 'hello-api',
+    runtime: 'bun',
+    // Port automatically assigned (e.g., 3000)
+    sourceDir: join(__dirname, 'hello-api'),
+    entrypoint: 'index.ts',
+    replicas: 2,
+    serviceDiscovery: discovery,
+    environment: {
+      NODE_ENV: 'production',
     },
+    healthCheckPath: '/health',
+    autoRestart: true,
+  });
+  
+  // Deploy creates nodes, installs runtime, deploys code, registers in discovery
+  const result = await webService.deploy(wslProvider);
+  
+  console.log(`Deployed ${result.service} to ${result.nodes.length} nodes`);
+  
+  // Verify health
+  await webService.verify();
+  
+  // Access via service discovery (no hardcoded IPs!)
+  const instance = await discovery.getInstance('hello-api');
+  console.log(`Service available at: ${instance.endpoint.ip}:${instance.endpoint.port}`);
+  
+  // Optional: Create ingress gateway for external access
+  const ingress = new IngressGateway(
     {
-      name: 'create-vm',
-      tasks: [
-        {
-          name: 'create-ubuntu-vm',
-          execute: async (ctx) => {
-            const vm = await ctx.vm.createVM({
-              name: 'web-server-1',
-              osType: 'Ubuntu_64',
-              memory: 2048,  // MB
-              cpus: 2,
-              disk: {
-                size: 20480,  // MB (20GB)
-                type: 'VDI'
-              },
-              iso: './ubuntu-22.04-server-amd64.iso'
-            });
-            ctx.store('vmName', vm.name);
-          }
-        },
-        {
-          name: 'configure-network-adapters',
-          execute: async (ctx) => {
-            const vmName = ctx.get('vmName');
-            
-            // Adapter 1: NAT for internet access
-            await ctx.vm.configureNetworkAdapter(vmName, {
-              adapter: 1,
-              type: 'nat',
-              enabled: true
-            });
-            
-            // Adapter 2: Host-Only for host access
-            await ctx.vm.configureNetworkAdapter(vmName, {
-              adapter: 2,
-              type: 'hostonly',
-              network: ctx.get('networkName'),
-              enabled: true
-            });
-          }
-        },
-        {
-          name: 'setup-port-forwarding',
-          execute: async (ctx) => {
-            const vmName = ctx.get('vmName');
-            const rules = ctx.get('portForwardRules');
-            
-            for (const rule of rules) {
-              await ctx.vm.addPortForward(vmName, rule);
-            }
-          }
-        },
-        {
-          name: 'start-vm',
-          execute: async (ctx) => {
-            const vmName = ctx.get('vmName');
-            await ctx.vm.startVM(vmName, { type: 'headless' });
-            ctx.logger.info('Waiting for VM to boot...');
-            await ctx.sleep(30000); // Wait 30s for boot
-          }
-        }
-      ]
+      port: 8080,
+      routes: [{ path: '/api', service: 'hello-api', stripPrefix: true }],
     },
+    discovery
+  );
+  
+  await ingress.start();
+  console.log('Access via: http://localhost:8080/api');
+}
+
+deployAPI();
+```
+
+### Example 2: Deploy Multiple Services with Ingress Gateway
+
+```typescript
+import { 
+  WSLProvider, 
+  WebService, 
+  InMemoryServiceDiscovery,
+  IngressGateway 
+} from '@tsdeploy/core';
+import { join } from 'path';
+
+async function deployMultiService() {
+  // Initialize service discovery
+  const discovery = new InMemoryServiceDiscovery();
+  discovery.startHealthChecks();
+
+  const wslProvider = new WSLProvider({
+    clusterDir: 'C:\\WSL\\tsdeploy-cluster',
+  });
+  
+  await wslProvider.initialize();
+
+  // Create cluster nodes
+  const node1 = await wslProvider.createInstance({
+    name: 'cluster-node-1',
+    memory: 4096,
+    processors: 2,
+  });
+  
+  const node2 = await wslProvider.createInstance({
+    name: 'cluster-node-2',
+    memory: 4096,
+    processors: 2,
+  });
+  
+  const nodes = [node1, node2];
+
+  // Deploy services - ports auto-assigned!
+  const helloApi = new WebService({
+    name: 'hello-api',
+    runtime: 'bun',
+    sourceDir: join(__dirname, 'hello-api'),
+    serviceDiscovery: discovery,
+    healthCheckPath: '/health',
+  });
+  
+  await helloApi.deploy(nodes);
+
+  const analyticsApi = new WebService({
+    name: 'analytics-api',
+    runtime: 'bun',
+    sourceDir: join(__dirname, 'analytics-api'),
+    serviceDiscovery: discovery,
+    healthCheckPath: '/health',
+  });
+  
+  await analyticsApi.deploy(nodes);
+
+  const authApi = new WebService({
+    name: 'auth-api',
+    runtime: 'bun',
+    sourceDir: join(__dirname, 'auth-api'),
+    serviceDiscovery: discovery,
+    healthCheckPath: '/health',
+  });
+  
+  await authApi.deploy(nodes);
+
+  // Verify all services
+  await helloApi.verify();
+  await analyticsApi.verify();
+  await authApi.verify();
+
+  // Create ingress gateway
+  const ingress = new IngressGateway(
     {
-      name: 'configure-system',
-      target: {
-        ssh: {
-          host: 'localhost',
-          port: 2222,  // NAT forwarded SSH port
-          username: 'ubuntu',
-          password: 'ubuntu',  // Or use SSH key after initial setup
-          readyTimeout: 120000
-        },
-        os: new UbuntuAdapter()
-      },
-      tasks: [
-        {
-          name: 'update-system',
-          execute: async (ctx) => {
-            await ctx.os.updatePackages();
-            await ctx.os.upgradePackages();
-          }
-        },
-        {
-          name: 'install-nginx',
-          execute: async (ctx) => {
-            await ctx.os.installPackage('nginx');
-            await ctx.os.enableService('nginx');
-            await ctx.os.startService('nginx');
-          }
-        },
-        {
-          name: 'configure-firewall',
-          execute: async (ctx) => {
-            await ctx.os.enableFirewall();
-            await ctx.os.allowPort(22, 'tcp');
-            await ctx.os.allowPort(80, 'tcp');
-            await ctx.os.allowPort(443, 'tcp');
-          }
-        }
-      ]
+      port: 8080,
+      routes: [
+        { path: '/api', service: 'hello-api', stripPrefix: true },
+        { path: '/analytics', service: 'analytics-api', stripPrefix: true },
+        { path: '/auth', service: 'auth-api', stripPrefix: true },
+      ],
     },
-    {
-      name: 'deploy',
-      tasks: [
-        {
-          name: 'copy-files',
-          execute: async (ctx) => {
-            await ctx.transfer.uploadDirectory('./dist', '/var/www/html');
-          }
-        },
-        {
-          name: 'restart-service',
-          execute: async (ctx) => {
-            await ctx.os.restartService('nginx');
-          }
-        }
-      ]
+    discovery
+  );
+  
+  await ingress.start();
+
+  console.log('All services deployed successfully!');
+  console.log(`Cluster: ${nodes.length} nodes`);
+  console.log(`Services: 3`);
+  console.log(`Total instances: ${3 * nodes.length}`);
+  console.log('\nAccess via ingress gateway:');
+  console.log('  http://localhost:8080/api');
+  console.log('  http://localhost:8080/analytics');
+  console.log('  http://localhost:8080/auth');
+}
+
+deployMultiService();
+```
+
+### Example 3: Creating Your API
+
+Create a simple Bun API:
+
+```typescript
+// hello-api/index.ts
+const PORT = process.env.PORT || 3000;
+const NODE_NAME = process.env.NODE_NAME || 'unknown';
+const SERVICE_NAME = process.env.SERVICE_NAME || 'api';
+
+const server = Bun.serve({
+  port: PORT,
+  fetch(req) {
+    const url = new URL(req.url);
+
+    // Health check endpoint
+    if (url.pathname === '/health') {
+      return new Response(JSON.stringify({
+        status: 'healthy',
+        timestamp: new Date().toISOString(),
+      }), {
+        headers: { 'Content-Type': 'application/json' },
+      });
     }
-  ]
+
+    // Info endpoint
+    if (url.pathname === '/') {
+      return new Response(JSON.stringify({
+        service: SERVICE_NAME,
+        node: NODE_NAME,
+        version: '1.0.0',
+        uptime: process.uptime(),
+        memory: process.memoryUsage(),
+      }), {
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+
+    return new Response('Not Found', { status: 404 });
+  },
 });
 
-await pipeline.execute();
+console.log(`${SERVICE_NAME} listening on http://localhost:${PORT}`);
 ```
 
-### CLI Usage
+```json
+// hello-api/package.json
+{
+  "name": "hello-api",
+  "version": "1.0.0",
+  "type": "module",
+  "dependencies": {}
+}
+```
+
+## WebService API
+
+### Configuration Options
+
+```typescript
+interface WebServiceConfig {
+  name: string;              // Service name (used for systemd service)
+  runtime: 'bun' | 'node' | 'deno';  // Runtime to use
+  port?: number;             // Port (optional - auto-assigned if not specified)
+  sourceDir: string;         // Local directory with your code
+  entrypoint?: string;       // Entry file (default: 'index.ts')
+  replicas?: number;         // Number of new nodes to create (default: 1)
+  nodes?: WSLInstance[];     // Deploy to existing nodes instead
+  serviceDiscovery?: IServiceDiscovery;  // Register with service discovery
+  environment?: Record<string, string>;  // Environment variables
+  healthCheckPath?: string;  // Health check endpoint (default: '/health')
+  autoRestart?: boolean;     // Auto-restart on failure (default: true)
+}
+```
+
+### Methods
+
+```typescript
+// Deploy service
+const result = await webService.deploy(wslProvider);
+// or
+const result = await webService.deploy([node1, node2]);
+
+// Verify health checks
+await webService.verify();
+
+// Get service info
+const info = await webService.getInfo();
+// Returns: Array<{ nodeName: string, ip: string, url: string, status: string }>
+
+// Stop service on all nodes
+await webService.stop();
+
+// Restart service on all nodes
+await webService.restart();
+
+// Get logs from all nodes
+const logs = await webService.getLogs(50);  // Last 50 lines
+
+// Get deployed nodes
+const nodes = webService.getDeployedNodes();
+```
+
+## WSLProvider API
+
+### Configuration Options
+
+```typescript
+interface WSLProviderConfig {
+  clusterDir?: string;       // Directory for WSL instances (default: 'C:\\WSL\\cluster')
+  baseDistribution?: string; // Ubuntu version (default: 'Ubuntu-22.04')
+  logger?: Logger;           // Custom logger instance
+}
+```
+
+### Methods
+
+```typescript
+// Initialize provider (downloads Ubuntu if needed)
+await wslProvider.initialize();
+
+// Create single instance
+const instance = await wslProvider.createInstance({
+  name: 'my-node',
+  memory: 2048,      // MB
+  processors: 2,
+});
+
+// Create cluster
+const cluster = await wslProvider.createCluster({
+  name: 'my-cluster',
+  nodeCount: 3,
+  memory: 4096,
+  processors: 2,
+});
+
+// List instances
+const instances = await wslProvider.listInstances();
+
+// Get instance by name
+const instance = await wslProvider.getInstance('my-node');
+
+// Execute command on instance
+const result = await instance.execute('ls -la /app');
+
+// Get instance IP
+const ip = await instance.getIP();
+```
+
+## Running Examples
+
+### E2E Single API Deployment
 
 ```bash
-# Deploy using configuration file
-tsdeploy deploy --config deploy.yaml
-
-# Deploy to specific environment
-tsdeploy deploy --env production
-
-# Dry run (validate without executing)
-tsdeploy deploy --dry-run --config deploy.yaml
-
-# List available OS adapters
-tsdeploy os list
-
-# Validate configuration
-tsdeploy validate --config deploy.yaml
+npx tsx examples/e2e-api-deployment.ts
 ```
 
-### Configuration File (deploy.yaml)
+This creates 2 Ubuntu nodes and deploys a Bun API to each with auto-assigned ports.
 
-```yaml
-pipeline:
-  name: web-app-deployment
+### E2E Multi-Service Deployment
 
-vmManager:
-  type: virtualbox
-  vboxmanage: /usr/bin/VBoxManage  # Path to VBoxManage CLI
-
-network:
-  hostonly:
-    - name: vboxnet0
-      cidr: 192.168.56.1/24
-      dhcp:
-        enabled: true
-        lowerIp: 192.168.56.100
-        upperIp: 192.168.56.200
-        
-  portForwarding:
-    - vmName: web-server-1
-      adapter: 1
-      rules:
-        - name: ssh-1
-          protocol: tcp
-          hostIp: 127.0.0.1
-          hostPort: 2222
-          guestPort: 22
-          
-        - name: http-1
-          protocol: tcp
-          hostIp: 127.0.0.1
-          hostPort: 8080
-          guestPort: 80
-          
-        - name: https-1
-          protocol: tcp
-          hostIp: 127.0.0.1
-          hostPort: 8443
-          guestPort: 443
-          
-    - vmName: web-server-2
-      adapter: 1
-      rules:
-        - name: ssh-2
-          protocol: tcp
-          hostIp: 127.0.0.1
-          hostPort: 2223
-          guestPort: 22
-          
-        - name: http-2
-          protocol: tcp
-          hostIp: 127.0.0.1
-          hostPort: 8081
-          guestPort: 80
-
-vms:
-  - name: web-server-1
-    osType: Ubuntu_64
-    memory: 2048
-    cpus: 2
-    disk:
-      size: 20480  # MB
-      type: VDI
-    iso: ./ubuntu-22.04-server-amd64.iso
-    
-    network:
-      adapter1:
-        type: nat
-        enabled: true
-      adapter2:
-        type: hostonly
-        network: vboxnet0
-        enabled: true
-        
-    ssh:
-      host: localhost
-      port: 2222
-      username: ubuntu
-      password: ubuntu
-      
-  - name: web-server-2
-    osType: Ubuntu_64
-    memory: 2048
-    cpus: 2
-    disk:
-      size: 20480
-      type: VDI
-    iso: ./ubuntu-22.04-server-amd64.iso
-    
-    network:
-      adapter1:
-        type: nat
-        enabled: true
-      adapter2:
-        type: hostonly
-        network: vboxnet0
-        enabled: true
-        
-    ssh:
-      host: localhost
-      port: 2223
-      username: ubuntu
-      password: ubuntu
-
-stages:
-  - name: network-setup
-    parallel: false
-    tasks:
-      - name: create-hostonly-network
-        type: vm.createHostOnlyNetwork
-        
-      - name: configure-dhcp
-        type: vm.configureDHCP
-  
-  - name: provision-vms
-    parallel: false
-    tasks:
-      - name: create-vms
-        type: vm.createVMs
-        
-      - name: configure-network-adapters
-        type: vm.configureNetworkAdapters
-        
-      - name: setup-port-forwarding
-        type: vm.setupPortForwarding
-        
-      - name: start-vms
-        type: vm.startVMs
-        waitForBoot: true
-        timeout: 120
-        
-  - name: configure-ubuntu
-    parallel: true
-    dependsOn: provision-vms
-    tasks:
-      - name: update-system
-        command: apt-get update && apt-get upgrade -y
-        sudo: true
-        retries: 3
-        
-      - name: install-docker
-        command: |
-          curl -fsSL https://get.docker.com -o get-docker.sh
-          sh get-docker.sh
-          usermod -aG docker ubuntu
-        sudo: true
-        
-      - name: configure-ufw
-        command: |
-          ufw --force enable
-          ufw allow 22/tcp
-          ufw allow 80/tcp
-          ufw allow 443/tcp
-        sudo: true
-        
-  - name: deploy
-    parallel: true
-    dependsOn: configure-ubuntu
-    tasks:
-      - name: pull-image
-        command: docker pull myapp:latest
-        sudo: true
-        
-      - name: start-container
-        command: |
-          docker stop myapp || true
-          docker rm myapp || true
-          docker run -d --name myapp -p 80:3000 myapp:latest
-        sudo: true
-        
-      - name: health-check
-        command: |
-          sleep 5
-          curl -f http://localhost:80/health || exit 1
-        retries: 5
-        retryDelay: 3
+```bash
+npx tsx examples/e2e-multi-service.ts
 ```
 
-## Security Considerations
+This creates 2 Ubuntu nodes and deploys 3 different services to each node (6 total service instances) with auto-assigned ports.
 
-### Sudo/Root Access Encapsulation
+### E2E Service Discovery & Ingress Gateway
 
-The `SudoWrapper` class handles privilege escalation:
-
-1. **Automatic Detection**: Determines which commands need sudo
-2. **Password Caching**: Securely cache sudo password if needed
-3. **Command Validation**: Sanitize inputs to prevent injection
-4. **Timeout Handling**: Automatic timeout for hanging commands
-5. **Audit Trail**: Log all privileged operations
-
-```typescript
-class SudoWrapper {
-  async execute(command: string, options: ExecuteOptions): Promise<Result> {
-    // Validate and sanitize command
-    const sanitized = this.sanitize(command);
-    
-    // Check if sudo is needed
-    if (this.requiresElevation(sanitized)) {
-      // Wrap with sudo, handle password if needed
-      return this.executeSudo(sanitized, options);
-    }
-    
-    return this.executeNormal(sanitized, options);
-  }
-}
+```bash
+npx tsx examples/e2e-service-discovery.ts
 ```
 
-### Best Practices
+This demonstrates:
+- 3 services deployed to 2 nodes (6 instances)
+- Services register with in-memory service discovery
+- Ingress gateway routes traffic by path:
+  - `http://localhost:8080/api` → hello-api
+  - `http://localhost:8080/analytics` → analytics-api
+  - `http://localhost:8080/auth` → auth-api
+- No hardcoded IPs or ports - everything discovered dynamically
+- Automated health checking and load balancing
 
-1. **Use SSH Keys**: Never store passwords in configuration
-2. **Principle of Least Privilege**: Only elevate when necessary
-3. **Command Whitelisting**: Optional command whitelist for production
-4. **Secrets Management**: Integrate with vault solutions (HashiCorp Vault, AWS Secrets Manager)
-5. **Audit Logging**: All operations logged with timestamps and user context
+## Testing
 
-## Extending tsDeploy
+```bash
+# Run all tests
+npm test
 
-### Creating Multi-VM Test Environment
+# Run with coverage
+npm run test:coverage
 
-```typescript
-import { VirtualBoxManager, NetworkConfig } from 'tsdeploy';
-
-class MultiTierVMSetup {
-  async configure(vmManager: VirtualBoxManager): Promise<void> {
-    // Create isolated host-only network for internal communication
-    const internalNet = await vmManager.createHostOnlyNetwork({
-      name: 'vboxnet1',
-      cidr: '192.168.57.1/24',
-      dhcp: { enabled: false }  // We'll use static IPs
-    });
-    
-    // Web tier VM
-    const webVM = await vmManager.createVM({
-      name: 'web-tier',
-      osType: 'Ubuntu_64',
-      memory: 2048,
-      cpus: 2,
-      disk: { size: 20480, type: 'VDI' }
-    });
-    
-    // NAT for internet + Host-only for internal
-    await vmManager.configureNetworkAdapter('web-tier', {
-      adapter: 1,
-      type: 'nat',
-      enabled: true
-    });
-    await vmManager.configureNetworkAdapter('web-tier', {
-      adapter: 2,
-      type: 'hostonly',
-      network: 'vboxnet1',
-      enabled: true
-    });
-    
-    // Port forwarding for web access
-    await vmManager.addPortForward('web-tier', {
-      name: 'ssh',
-      protocol: 'tcp',
-      hostPort: 2222,
-      guestPort: 22
-    });
-    await vmManager.addPortForward('web-tier', {
-      name: 'http',
-      protocol: 'tcp',
-      hostPort: 8080,
-      guestPort: 80
-    });
-    
-    // App tier VM
-    const appVM = await vmManager.createVM({
-      name: 'app-tier',
-      osType: 'Ubuntu_64',
-      memory: 4096,
-      cpus: 4,
-      disk: { size: 40960, type: 'VDI' }
-    });
-    
-    // Internal network only
-    await vmManager.configureNetworkAdapter('app-tier', {
-      adapter: 1,
-      type: 'intnet',
-      network: 'app-internal',
-      enabled: true
-    });
-    await vmManager.configureNetworkAdapter('app-tier', {
-      adapter: 2,
-      type: 'hostonly',
-      network: 'vboxnet1',
-      enabled: true
-    });
-    
-    // DB tier VM
-    const dbVM = await vmManager.createVM({
-      name: 'db-tier',
-      osType: 'Ubuntu_64',
-      memory: 4096,
-      cpus: 2,
-      disk: { size: 51200, type: 'VDI' }  // 50GB for database
-    });
-    
-    // Internal network only (most isolated)
-    await vmManager.configureNetworkAdapter('db-tier', {
-      adapter: 1,
-      type: 'intnet',
-      network: 'db-internal',
-      enabled: true
-    });
-    await vmManager.configureNetworkAdapter('db-tier', {
-      adapter: 2,
-      type: 'hostonly',
-      network: 'vboxnet1',
-      enabled: true
-    });
-    
-    // Start all VMs
-    await vmManager.startVM('web-tier', { type: 'headless' });
-    await vmManager.startVM('app-tier', { type: 'headless' });
-    await vmManager.startVM('db-tier', { type: 'headless' });
-  }
-}
+# Watch mode
+npm run test:watch
 ```
 
-### Creating Custom Tasks
+Test suite includes:
+- 76 passing unit tests
+- WSLProvider tests
+- UbuntuAdapter tests
+- Pipeline/Stage/Task tests
+- SSHClient tests
 
-```typescript
-import { Task, TaskContext } from 'tsdeploy';
+## Cleanup
 
-class CustomDeployTask extends Task {
-  async execute(ctx: TaskContext): Promise<void> {
-    ctx.logger.info('Starting custom deployment...');
-    
-    // Your custom logic here
-    await ctx.remote.execute('custom-deploy-script.sh');
-    
-    ctx.logger.success('Deployment complete!');
-  }
-  
-  async rollback(ctx: TaskContext): Promise<void> {
-    // Rollback logic
-    await ctx.remote.execute('custom-rollback-script.sh');
-  }
-}
+To remove WSL instances:
+
+```bash
+# List WSL instances
+wsl --list --verbose
+
+# Terminate instance
+wsl --terminate <instance-name>
+
+# Unregister (delete) instance
+wsl --unregister <instance-name>
+```
+
+Or use PowerShell:
+
+```powershell
+# Terminate and unregister
+wsl --terminate hello-api-1
+wsl --unregister hello-api-1
 ```
 
 ## Roadmap
 
-### Phase 1 - Core Features (Current)
-- [x] Core pipeline engine
-- [x] Ubuntu 22.04 LTS support
-- [x] VNET/VPC creation and management
-- [x] Subnet and security group configuration
-- [x] SSH remote execution with sudo
-- [x] APT package management
-- [x] Systemd service control
+### Current Features
+- ✅ WSL2 Provider with auto-provisioning
+- ✅ WebService abstraction for APIs
+- ✅ Service discovery with pluggable backends
+- ✅ Ingress gateway with path-based routing
+- ✅ Auto-assigned ports (no manual configuration)
+- ✅ Health checks and automated monitoring
+- ✅ Round-robin load balancing
+- ✅ Bun/Node/Deno runtime support
+- ✅ Multi-service deployments
+- ✅ Progress bars for downloads
+- ✅ Pure TypeScript API (no scripts)
 
-### Phase 2 - Enhanced Networking
-- [ ] Load balancer integration (ALB, NLB)
-- [ ] NAT Gateway configuration
-- [ ] VPN and peering connections
-- [ ] Private DNS zones
-- [ ] Network ACLs
-- [ ] Flow logs and monitoring
-
-### Phase 3 - Advanced Deployment
-- [ ] Docker integration
-- [ ] Docker Compose orchestration
-- [ ] Multi-region deployments
-- [ ] Blue-green deployments
-- [ ] Canary releases
-- [ ] Automated rollback
-
-### Phase 4 - Integration & Tooling
-- [ ] Terraform state import/export
-- [ ] Ansible playbook execution
-- [ ] Web UI dashboard
-- [ ] Deployment history and audit logs
-- [ ] Cost estimation
-- [ ] Resource tagging and management
-
-### Future Considerations
-- [ ] Kubernetes deployment support
-- [ ] Additional OS support (Debian, RHEL)
-- [ ] Container registry integration
-- [ ] CI/CD platform plugins
+### Planned Features
+- 🔄 Additional service discovery backends (Consul, etcd)
+- 🔄 Container support (Docker/Podman)
+- 🔄 Auto-scaling based on metrics
+- 🔄 Blue-green deployments
+- 🔄 Database service abstractions
+- 🔄 Secrets management
+- 🔄 Monitoring and metrics dashboard
+- 🔄 CLI tool for deployments
+- 🔄 TLS/HTTPS support in ingress
 
 ## Contributing
 
-Contributions welcome! Please read our contributing guidelines and submit pull requests to our repository.
+Contributions welcome! Please read our contributing guidelines and submit pull requests.
 
 ## License
 
 MIT License - see LICENSE file for details
+
+## Acknowledgments
+
+- Built with TypeScript 5.x
+- Uses Turborepo for monorepo management
+- Powered by WSL2 for Linux instances on Windows
+- Designed for cloud-native deployment patterns

@@ -37,5 +37,16 @@ export type { UserConfig } from './os/UbuntuAdapter';
 export { WebService } from './services/WebService';
 export type { WebServiceConfig, Runtime, DeploymentResult } from './services/WebService';
 
+// Service Discovery
+export type { 
+  IServiceDiscovery, 
+  ServiceEndpoint, 
+  ServiceInstance, 
+  ServiceDiscoveryConfig 
+} from './discovery/ServiceDiscovery';
+export { InMemoryServiceDiscovery } from './discovery/InMemoryServiceDiscovery';
+export { IngressGateway } from './discovery/IngressGateway';
+export type { IngressConfig, IngressRoute } from './discovery/IngressGateway';
+
 // Utilities
 export { Logger } from './utils/Logger';

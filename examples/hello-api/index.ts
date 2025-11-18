@@ -8,6 +8,7 @@ const nodeName = process.env.NODE_NAME || 'unknown';
 
 const server = Bun.serve({
   port: Number(port),
+  hostname: '0.0.0.0', // Bind to all interfaces
   async fetch(req) {
     const url = new URL(req.url);
 

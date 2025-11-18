@@ -2,13 +2,14 @@ import { WSLProvider, WSLInstance } from '../providers/WSLProvider';
 import { Logger } from '../utils/Logger';
 import { readFileSync, readdirSync, statSync } from 'fs';
 import { join, relative } from 'path';
+import { IServiceDiscovery } from '../discovery/ServiceDiscovery';
 
 export type Runtime = 'bun' | 'node' | 'deno';
 
 export interface WebServiceConfig {
   name: string;
   runtime: Runtime;
-  port: number;
+  port?: number; // Optional - auto-assigned if not specified
   sourceDir: string;
   entrypoint?: string;
   replicas?: number;
@@ -16,6 +17,7 @@ export interface WebServiceConfig {
   healthCheckPath?: string;
   autoRestart?: boolean;
   nodes?: WSLInstance[]; // Deploy to existing nodes instead of creating new ones
+  serviceDiscovery?: IServiceDiscovery; // Register with service discovery
 }
 
 export interface DeploymentResult {
@@ -29,6 +31,7 @@ export interface DeploymentResult {
 
 export class WebService {
   private config: WebServiceConfig & { 
+    port: number;
     entrypoint: string; 
     replicas: number; 
     environment: Record<string, string>; 
@@ -37,9 +40,28 @@ export class WebService {
   };
   private logger: Logger;
   private deployedNodes: WSLInstance[] = [];
+  private serviceDiscovery?: IServiceDiscovery;
+  private registeredInstances: string[] = [];
+  private static nextAutoPort = 3000;
 
   constructor(config: WebServiceConfig) {
+    // Determine number of nodes we'll deploy to
+    const nodeCount = config.nodes?.length || config.replicas || 1;
+    
+    // Auto-assign base port if not specified
+    // IMPORTANT: For providers with shared IP (like WSL2), we reserve ports for all nodes
+    // to avoid conflicts. For example, if deploying to 2 nodes:
+    //   - Service 1: ports 3000, 3001 (reserves 2)
+    //   - Service 2: ports 3002, 3003 (reserves 2)
+    //   - Service 3: ports 3004, 3005 (reserves 2)
+    const port = config.port || WebService.nextAutoPort;
+    if (!config.port) {
+      // Reserve ports for all nodes to prevent conflicts
+      WebService.nextAutoPort += nodeCount;
+    }
+    
     this.config = {
+      port,
       entrypoint: 'index.ts',
       replicas: 1,
       environment: {},
@@ -47,6 +69,7 @@ export class WebService {
       autoRestart: true,
       ...config,
     };
+    this.serviceDiscovery = config.serviceDiscovery;
     this.logger = new Logger(`Service: ${config.name}`);
   }
 
@@ -57,6 +80,7 @@ export class WebService {
     };
 
     let targetNodes: WSLInstance[];
+    let provider: WSLProvider | undefined;
 
     // Determine if we're creating new nodes or using existing ones
     if (Array.isArray(providerOrNodes)) {
@@ -69,7 +93,7 @@ export class WebService {
       this.logger.info(`Deploying ${this.config.name} to ${targetNodes.length} configured node(s)`);
     } else {
       // Create new nodes
-      const provider = providerOrNodes as WSLProvider;
+      provider = providerOrNodes as WSLProvider;
       this.logger.info(`Deploying ${this.config.name} with ${this.config.replicas} new replica(s)`);
       
       targetNodes = [];
@@ -93,15 +117,24 @@ export class WebService {
     }
 
     // Deploy to all target nodes
+    // Check if provider has shared IP (like WSL2) - if so, each node needs unique port
+    const needsUniquePortsPerNode = provider?.sharedIPAddress ?? true;
+    let nodeIndex = 0;
     for (const node of targetNodes) {
       try {
+        // Assign unique port for each node if instances share IP address
+        const nodePort = needsUniquePortsPerNode 
+          ? this.config.port + nodeIndex 
+          : this.config.port;
+        nodeIndex++;
+        
         this.logger.info(`Deploying to ${node.name}...`);
 
         // Install runtime if not already present
         await this.installRuntime(node);
 
-        // Deploy application
-        await this.deployApplication(node, node.name);
+        // Deploy application with node-specific port
+        await this.deployApplication(node, node.name, nodePort);
 
         // Start service
         await this.startService(node);
@@ -114,7 +147,26 @@ export class WebService {
         });
 
         this.deployedNodes.push(node);
-        this.logger.success(`${node.name} deployed at ${ip}`);
+        
+        // Register with service discovery using node-specific port
+        if (this.serviceDiscovery) {
+          const instanceId = await this.serviceDiscovery.register({
+            serviceName: this.config.name,
+            nodeName: node.name,
+            ip,
+            port: nodePort,
+            protocol: 'http',
+            healthCheckPath: this.config.healthCheckPath,
+            metadata: {
+              runtime: this.config.runtime,
+              entrypoint: this.config.entrypoint,
+            },
+          });
+          this.registeredInstances.push(instanceId);
+          this.logger.info(`Registered with service discovery: ${instanceId}`);
+        }
+        
+        this.logger.success(`${node.name} deployed at ${ip}:${nodePort}`);
       } catch (error) {
         this.logger.error(`Failed to deploy ${node.name}: ${error}`);
         result.nodes.push({
@@ -159,7 +211,7 @@ export class WebService {
     this.logger.success(`${this.config.runtime} installed`);
   }
 
-  private async deployApplication(node: WSLInstance, nodeName: string): Promise<void> {
+  private async deployApplication(node: WSLInstance, nodeName: string, port: number): Promise<void> {
     this.logger.info('Deploying application files...');
 
     // Create app directory
@@ -201,17 +253,17 @@ EOF`);
         break;
     }
 
-    // Create systemd service
-    await this.createSystemdService(node, nodeName);
+    // Create systemd service with node-specific port
+    await this.createSystemdService(node, nodeName, port);
 
     this.logger.success('Application deployed');
   }
 
-  private async createSystemdService(node: WSLInstance, nodeName: string): Promise<void> {
+  private async createSystemdService(node: WSLInstance, nodeName: string, port: number): Promise<void> {
     const envVars = Object.entries({
       ...this.config.environment,
       NODE_NAME: nodeName,
-      PORT: this.config.port.toString(),
+      PORT: port.toString(),
     })
       .map(([key, value]) => `Environment="${key}=${value}"`)
       .join('\n');
@@ -372,6 +424,21 @@ EOF`);
     return [...this.deployedNodes];
   }
 
+  async unregister(): Promise<void> {
+    if (!this.serviceDiscovery) {
+      return;
+    }
+
+    this.logger.info('Unregistering from service discovery...');
+    
+    for (const instanceId of this.registeredInstances) {
+      await this.serviceDiscovery.unregister(instanceId);
+    }
+    
+    this.registeredInstances = [];
+    this.logger.success('Unregistered from service discovery');
+  }
+
   async verify(): Promise<void> {
     this.logger.info('Verifying deployment health...');
     
@@ -380,8 +447,25 @@ EOF`);
     for (const result of healthResults) {
       if (result.healthy) {
         this.logger.success(`${result.node}: Healthy ✓`);
+        
+        // Update service discovery health status
+        if (this.serviceDiscovery && this.registeredInstances.length > 0) {
+          const index = this.deployedNodes.findIndex(n => n.name === result.node);
+          if (index >= 0 && index < this.registeredInstances.length) {
+            await this.serviceDiscovery.updateHealth(this.registeredInstances[index], 'healthy');
+          }
+        }
       } else {
         this.logger.error(`${result.node}: Unhealthy ✗`);
+        
+        // Update service discovery health status
+        if (this.serviceDiscovery && this.registeredInstances.length > 0) {
+          const index = this.deployedNodes.findIndex(n => n.name === result.node);
+          if (index >= 0 && index < this.registeredInstances.length) {
+            await this.serviceDiscovery.updateHealth(this.registeredInstances[index], 'unhealthy');
+          }
+        }
+        
         throw new Error(`Health check failed for ${result.node}`);
       }
     }
